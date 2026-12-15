@@ -99,6 +99,20 @@
     .safe-pb {
       padding-bottom: env(safe-area-inset-bottom);
     }
+    .table-scroll {
+      scrollbar-width: auto;
+    }
+    .table-scroll::-webkit-scrollbar {
+      height: 10px;
+      width: 10px;
+    }
+    .table-scroll::-webkit-scrollbar-thumb {
+      background: rgba(99, 102, 241, 0.45);
+      border-radius: 9999px;
+    }
+    .table-scroll::-webkit-scrollbar-thumb:hover {
+      background: rgba(99, 102, 241, 0.7);
+    }
   </style>
 </head>
 <body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 font-sans antialiased selection:bg-indigo-500/20 selection:text-indigo-700 dark:selection:text-indigo-300">
@@ -398,7 +412,7 @@
     <!-- Master-Detail Split Layout -->
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
       <!-- Left / Main Results Column (or Interactive Knowledge Graph) -->
-      <div class="lg:col-span-6 xl:col-span-6 space-y-2.5">
+      <div id="left-pane" class="lg:col-span-6 xl:col-span-6 space-y-2.5 min-w-0">
         <div class="flex items-center justify-between px-1">
           <span id="results-summary" class="text-xs font-medium text-slate-500 dark:text-slate-400">
             Showing 0 results
@@ -433,7 +447,7 @@
       </div>
 
       <!-- Right / Document Outliner Reader & Backlinks Pane -->
-      <aside id="reader-pane" class="hidden lg:block lg:col-span-6 xl:col-span-6 lg:sticky lg:top-20 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden">
+      <aside id="reader-pane" class="hidden lg:block lg:col-span-6 xl:col-span-6 lg:sticky lg:top-20 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden min-w-0">
         <!-- Empty Reader State -->
         <div id="reader-empty" class="p-10 text-center">
           <div class="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-400 mx-auto flex items-center justify-center mb-3">
@@ -448,7 +462,7 @@
         </div>
 
         <!-- Active Document Content -->
-        <div id="reader-content" class="hidden flex flex-col h-dvh lg:h-auto lg:max-h-[calc(100vh-6.5rem)]">
+        <div id="reader-content" class="hidden flex flex-col h-dvh lg:h-auto lg:max-h-[calc(100vh-6.5rem)] min-w-0">
           <!-- Reader Header with History, Study Mode, Copy/Export & Close -->
           <div class="px-3 sm:px-4 py-2.5 sm:py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 flex items-start justify-between gap-2">
             <div class="min-w-0 flex-1">
@@ -475,6 +489,9 @@
             </div>
 
             <div class="flex items-center gap-1 shrink-0">
+              <button id="widen-reader-btn" type="button" title="Expand / Restore Reader Width" aria-label="Expand Reader Width" class="hidden lg:flex items-center justify-center p-1.5 rounded-xl bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-indigo-100 hover:text-indigo-700 dark:hover:bg-indigo-950 transition">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4"/></svg>
+              </button>
               <button id="study-mode-btn" type="button" title="Toggle Study Mode (hide cloze & Q&A answers)" class="px-2.5 min-h-[40px] lg:min-h-0 lg:py-1.5 rounded-xl text-[11px] font-semibold bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-indigo-100 hover:text-indigo-700 dark:hover:bg-indigo-950 dark:hover:text-indigo-300 transition">
                 Study
               </button>
@@ -506,7 +523,7 @@
           </div>
 
           <!-- Scrollable Outliner Tree + Graph Connections -->
-          <div id="reader-body" class="p-4 sm:p-5 overflow-y-auto space-y-4">
+          <div id="reader-body" class="p-4 sm:p-5 overflow-y-auto space-y-4 min-w-0">
             <!-- YAML Tags Row -->
             <div id="reader-tags" class="flex flex-wrap gap-1.5"></div>
 
@@ -519,8 +536,8 @@
               <p class="text-[11px] opacity-80">Drop the corresponding <code class="font-mono">.docx</code> or <code class="font-mono">.md</code> file to view its full RemNote outliner tree.</p>
             </div>
 
-            <!-- Indented RemNote Tree -->
-            <div id="reader-tree" class="space-y-1 text-sm"></div>
+            <!-- Indented RemNote Tree / Fact Table -->
+            <div id="reader-tree" class="space-y-1 text-sm min-w-0 w-full"></div>
 
             <!-- Graph Connections: Outgoing Wikilinks & Incoming Backlinks -->
             <div id="reader-graph" class="pt-4 mt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
@@ -610,6 +627,8 @@
       selectedRemType: 'all',
       activeOnly: false,
       readerViewMode: 'table', // 'table' | 'cards' for v4 fact-tables
+      readerExpanded: false,
+      readerShowAllRows: false,
       reminderFilter: 'all',  // 'all' | 'pending' | 'completed'
       showGhostDocs: true,
       showAllTags: false,
@@ -2300,9 +2319,30 @@
 
           const visibleFields = rem.fields.filter((f) => f.key.toLowerCase() !== 'status' && !isEmptyVal(f.value));
           const titleField = visibleFields.find((f) => /^(subject|category|title|description|procedure|item_name)$/i.test(f.key)) || visibleFields[0];
+
+          // When searching, show primary identifier + ONLY the fields that match the query (compact card!)
+          let fieldsToShow = visibleFields;
+          let hiddenCount = 0;
+          if (tokens.length > 0) {
+            const matchedFields = visibleFields.filter((f) => {
+              if (f === titleField) return true;
+              const fieldBlob = `${f.key.replace(/_/g, ' ')} ${f.value}`.toLowerCase();
+              return tokens.some((tk) => expandTokenWithAliases(tk).some((v) => fieldBlob.includes(v)));
+            });
+            if (matchedFields.length > (titleField ? 1 : 0)) {
+              hiddenCount = visibleFields.length - matchedFields.length;
+              fieldsToShow = matchedFields;
+            } else {
+              // Matched via doc title/tags/meaning: show title + first 2 fields
+              const fallback = visibleFields.slice(0, 3);
+              hiddenCount = Math.max(0, visibleFields.length - fallback.length);
+              fieldsToShow = fallback;
+            }
+          }
+
           const shortFields = [];
           const longFields = [];
-          for (const f of visibleFields) {
+          for (const f of fieldsToShow) {
             if (f === titleField) continue;
             if (f.value.length <= 44 && !/^(conditions|remarks|notes)$/i.test(f.key)) {
               shortFields.push(f);
@@ -2330,6 +2370,9 @@
                 </div>
               `).join('')}</div>`
             : '';
+          const moreHint = hiddenCount > 0
+            ? `<div class="mt-1.5 text-[10px] text-slate-400">+${hiddenCount} other field${hiddenCount === 1 ? '' : 's'} — tap to inspect</div>`
+            : '';
 
           return `
             <article data-doc-id="${escapeHtml(rem.docId)}" data-rem-id="${escapeHtml(rem.remId)}" class="rem-card bg-white dark:bg-slate-900 border ${borderCls} rounded-2xl p-3.5 shadow-xs transition cursor-pointer ${rem.isSuperseded ? 'opacity-70' : ''}">
@@ -2348,7 +2391,7 @@
                 </div>
               </div>
               <div class="rem-body-text">
-                ${titleHtml}${chipsHtml}${longHtml}
+                ${titleHtml}${chipsHtml}${longHtml}${moreHint}
               </div>
             </article>
           `;
@@ -2502,11 +2545,20 @@
 
       if (Array.isArray(doc.schema) && doc.schema.length > 0) {
         const factRows = bullets.filter((b) => b.remType === 'fact');
-        const filteredRows = factRows.filter((b) => {
+        const globalTokens = (state.searchQuery || '').toLowerCase().trim().split(/\s+/).filter(Boolean);
+        const isFilteredByGlobalSearch = globalTokens.length > 0 && !state.readerShowAllRows;
+
+        let filteredRows = factRows.filter((b) => {
           if (state.activeOnly && b.isSuperseded) return false;
           if (inDocTokens.length && !inDocTokens.every((tk) => b.plainText.toLowerCase().includes(tk))) return false;
+          if (isFilteredByGlobalSearch && !matchesExpandedTokens(b.searchBlob, globalTokens)) return false;
           return true;
         });
+
+        // Fallback if meaning search matched semantically without exact tokens
+        if (isFilteredByGlobalSearch && filteredRows.length === 0 && highlightRemId) {
+          filteredRows = factRows.filter((b) => b.remId === highlightRemId);
+        }
 
         const summaryBlock = doc.summary
           ? `<div class="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-3 text-xs text-slate-700 dark:text-slate-300 leading-relaxed mb-3">${escapeHtml(doc.summary)}</div>`
@@ -2520,9 +2572,20 @@
              </div>`
           : '';
 
+        const showAllBtn = globalTokens.length > 0
+          ? `<button type="button" class="reader-show-all-toggle px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 transition whitespace-nowrap">
+               ${state.readerShowAllRows ? 'Filter to Matches' : `Show All ${factRows.length} Rows`}
+             </button>`
+          : '';
+
         const viewToggleBar = `
-          <div class="flex items-center justify-between gap-2 mb-2.5">
-            <span class="text-xs font-semibold text-slate-500 dark:text-slate-400">${filteredRows.length} of ${factRows.length} fact row(s)</span>
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                ${isFilteredByGlobalSearch ? `Showing ${filteredRows.length} matching row(s) of ${factRows.length}` : `${filteredRows.length} of ${factRows.length} fact row(s)`}
+              </span>
+              ${showAllBtn}
+            </div>
             <div class="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5 text-[11px] font-semibold">
               <button type="button" data-reader-view="table" class="reader-view-toggle px-2.5 py-1 rounded-lg ${state.readerViewMode === 'table' ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs' : 'text-slate-500'}">Table</button>
               <button type="button" data-reader-view="cards" class="reader-view-toggle px-2.5 py-1 rounded-lg ${state.readerViewMode === 'cards' ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs' : 'text-slate-500'}">Cards</button>
@@ -2533,11 +2596,11 @@
         let bodyHtml = '';
         if (state.readerViewMode === 'table') {
           bodyHtml = `
-            <div class="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
-              <table class="min-w-full text-left text-xs border-collapse">
+            <div class="table-scroll w-full overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl pb-1">
+              <table class="min-w-max w-full text-left text-xs border-collapse">
                 <thead class="bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                   <tr>
-                    ${doc.schema.map((col) => `<th class="px-3 py-2 font-semibold whitespace-nowrap">${escapeHtml(col.replace(/_/g, ' '))}</th>`).join('')}
+                    ${doc.schema.map((col, ci) => `<th class="px-3 py-2 font-semibold whitespace-nowrap ${ci === 0 ? 'sticky left-0 z-10 bg-slate-50 dark:bg-slate-950 border-r border-slate-200 dark:border-slate-800' : ''}">${escapeHtml(col.replace(/_/g, ' '))}</th>`).join('')}
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100 dark:divide-slate-800/80">
@@ -2546,13 +2609,14 @@
                     const rowMap = new Map(b.fields.map((f) => [f.key, f.value]));
                     return `
                       <tr id="node_${escapeHtml(b.remId)}" class="${isHi ? 'bg-indigo-50/90 dark:bg-indigo-950/60' : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'} ${b.isSuperseded ? 'opacity-60' : ''}">
-                        ${doc.schema.map((col) => {
+                        ${doc.schema.map((col, ci) => {
                           const val = rowMap.get(col) || '—';
+                          const stickyCls = ci === 0 ? `sticky left-0 z-10 border-r border-slate-200 dark:border-slate-800 font-semibold ${isHi ? 'bg-indigo-50 dark:bg-indigo-950' : 'bg-white dark:bg-slate-900'}` : '';
                           if (col.toLowerCase() === 'status') {
                             const cls = b.isSuperseded ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300' : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300';
-                            return `<td class="px-3 py-2 whitespace-nowrap"><span class="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${cls}">${escapeHtml(val)}</span></td>`;
+                            return `<td class="px-3 py-2 whitespace-nowrap ${stickyCls}"><span class="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${cls}">${escapeHtml(val)}</span></td>`;
                           }
-                          return `<td class="px-3 py-2 align-top text-slate-800 dark:text-slate-200">${escapeHtml(val)}</td>`;
+                          return `<td class="px-3 py-2 align-top text-slate-800 dark:text-slate-200 max-w-[260px] ${stickyCls}">${escapeHtml(val)}</td>`;
                         }).join('')}
                       </tr>
                     `;
@@ -3659,6 +3723,7 @@ links:
 
       const handleSearch = debounce((val) => {
         state.searchQuery = val;
+        state.readerShowAllRows = false;
         state.visibleLimit = PAGE_SIZE;
         renderSubFilterBar();
         if (state.meaningSearchEnabled && state.extractor && val.trim()) {
@@ -3847,6 +3912,22 @@ links:
         const item = state.navHistory[state.navIndex];
         if (item.type === 'doc') renderDocumentReader(item.id, item.remId, { pushHistory: false });
         else renderGhostReader(item.id, { pushHistory: false });
+      });
+
+      document.getElementById('widen-reader-btn').addEventListener('click', (e) => {
+        state.readerExpanded = !state.readerExpanded;
+        const leftPane = document.getElementById('left-pane');
+        const readerPane = document.getElementById('reader-pane');
+        leftPane.classList.toggle('lg:col-span-6', !state.readerExpanded);
+        leftPane.classList.toggle('xl:col-span-6', !state.readerExpanded);
+        leftPane.classList.toggle('lg:col-span-4', state.readerExpanded);
+        leftPane.classList.toggle('xl:col-span-4', state.readerExpanded);
+        readerPane.classList.toggle('lg:col-span-6', !state.readerExpanded);
+        readerPane.classList.toggle('xl:col-span-6', !state.readerExpanded);
+        readerPane.classList.toggle('lg:col-span-8', state.readerExpanded);
+        readerPane.classList.toggle('xl:col-span-8', state.readerExpanded);
+        e.currentTarget.classList.toggle('bg-indigo-600', state.readerExpanded);
+        e.currentTarget.classList.toggle('text-white', state.readerExpanded);
       });
 
       document.getElementById('study-mode-btn').addEventListener('click', (e) => {
@@ -4137,6 +4218,11 @@ links:
         const readerViewBtn = e.target.closest('.reader-view-toggle');
         if (readerViewBtn) {
           state.readerViewMode = readerViewBtn.dataset.readerView;
+          if (state.activeDocId) renderDocumentReader(state.activeDocId, state.highlightRemId, { pushHistory: false });
+          return;
+        }
+        if (e.target.closest('.reader-show-all-toggle')) {
+          state.readerShowAllRows = !state.readerShowAllRows;
           if (state.activeDocId) renderDocumentReader(state.activeDocId, state.highlightRemId, { pushHistory: false });
           return;
         }
