@@ -1619,7 +1619,24 @@
       barEl.style.width = '0%';
 
       try {
-        const { pipeline, env } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.1.2/dist/transformers.min.js');
+        const cdnUrls = [
+          'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.1.2/dist/transformers.min.js',
+          'https://unpkg.com/@huggingface/transformers@3.1.2/dist/transformers.min.js',
+          'https://esm.sh/@huggingface/transformers@3.1.2',
+        ];
+        let tfMod = null;
+        let lastImportErr = null;
+        for (const cdn of cdnUrls) {
+          try {
+            tfMod = await import(cdn);
+            if (tfMod?.pipeline) break;
+          } catch (e) {
+            lastImportErr = e;
+          }
+        }
+        if (!tfMod?.pipeline) throw lastImportErr || new Error('Could not load Transformers.js from CDN');
+
+        const { pipeline, env } = tfMod;
         env.allowLocalModels = false;
 
         const loadFromHost = async (remoteHost) => {
@@ -1639,13 +1656,24 @@
           });
         };
 
-        try {
-          state.extractor = await loadFromHost('https://huggingface.co/');
-        } catch (primaryErr) {
-          console.warn('Primary HF host failed, trying mirror:', primaryErr);
-          statusEl.textContent = 'Retrying AI model via mirror...';
-          state.extractor = await loadFromHost('https://hf-mirror.com/');
+        const hosts = [];
+        if (window.location.protocol.startsWith('http')) {
+          hosts.push(`${window.location.origin}/hf/`);
         }
+        hosts.push('https://huggingface.co/', 'https://hf-mirror.com/');
+
+        let lastHostErr = null;
+        for (const host of hosts) {
+          try {
+            if (host !== hosts[0]) statusEl.textContent = 'Retrying AI model via fallback host...';
+            state.extractor = await loadFromHost(host);
+            if (state.extractor) break;
+          } catch (e) {
+            console.warn(`HF host failed (${host}):`, e);
+            lastHostErr = e;
+          }
+        }
+        if (!state.extractor) throw lastHostErr || new Error('All model hosts failed');
 
         await ensureEmbeddingsForVault();
         wrap.classList.add('hidden');
