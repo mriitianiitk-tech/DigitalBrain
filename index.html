@@ -1552,6 +1552,29 @@
         return scored;
       }
 
+      if (state.meaningSearchEnabled && state.meaningFallback) {
+        // Offline Smart Concept Scorer (BM25-lite + Alias Expansion + Stem overlap)
+        const scored = [];
+        for (const rem of baseRems) {
+          let hits = 0;
+          for (const tk of tokens) {
+            const variants = expandTokenWithAliases(tk);
+            const stem = tk.length > 4 ? tk.slice(0, -1) : tk;
+            if (variants.some((v) => rem.searchBlob.includes(v))) {
+              hits += 1;
+            } else if (stem.length >= 3 && rem.searchBlob.includes(stem)) {
+              hits += 0.65;
+            }
+          }
+          if (hits > 0) {
+            const score = hits / tokens.length;
+            scored.push({ ...rem, _matchScore: Math.min(99, Math.max(10, Math.round(score * 100))), _sortScore: score });
+          }
+        }
+        scored.sort((a, b) => b._sortScore - a._sortScore);
+        return scored;
+      }
+
       return baseRems.filter((rem) => matchesExpandedTokens(rem.searchBlob, tokens));
     }
 
@@ -1584,6 +1607,7 @@
       if (state.meaningModelLoading) return false;
 
       state.meaningModelLoading = true;
+      state.meaningFallback = false;
       const wrap = document.getElementById('meaning-progress-wrap');
       const statusEl = document.getElementById('meaning-status-text');
       const pctEl = document.getElementById('meaning-percent');
@@ -1595,22 +1619,33 @@
       barEl.style.width = '0%';
 
       try {
-        const { pipeline, env } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.1.2');
+        const { pipeline, env } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.1.2/dist/transformers.min.js');
         env.allowLocalModels = false;
 
-        const fileProgress = new Map();
-        state.extractor = await pipeline('feature-extraction', 'Xenova/all-MiniLM-L6-v2', {
-          dtype: 'q8',
-          progress_callback: (info) => {
-            if (info.status === 'progress' && info.file) {
-              fileProgress.set(info.file, info.progress || 0);
-              const avg = Array.from(fileProgress.values()).reduce((a, b) => a + b, 0) / Math.max(1, fileProgress.size);
-              const pct = Math.min(99, Math.round(avg));
-              pctEl.textContent = `${pct}%`;
-              barEl.style.width = `${pct}%`;
-            }
-          },
-        });
+        const loadFromHost = async (remoteHost) => {
+          if (remoteHost) env.remoteHost = remoteHost;
+          const fileProgress = new Map();
+          return pipeline('feature-extraction', 'Xenova/all-MiniLM-L6-v2', {
+            dtype: 'q8',
+            progress_callback: (info) => {
+              if (info.status === 'progress' && info.file) {
+                fileProgress.set(info.file, info.progress || 0);
+                const avg = Array.from(fileProgress.values()).reduce((a, b) => a + b, 0) / Math.max(1, fileProgress.size);
+                const pct = Math.min(99, Math.round(avg));
+                pctEl.textContent = `${pct}%`;
+                barEl.style.width = `${pct}%`;
+              }
+            },
+          });
+        };
+
+        try {
+          state.extractor = await loadFromHost('https://huggingface.co/');
+        } catch (primaryErr) {
+          console.warn('Primary HF host failed, trying mirror:', primaryErr);
+          statusEl.textContent = 'Retrying AI model via mirror...';
+          state.extractor = await loadFromHost('https://hf-mirror.com/');
+        }
 
         await ensureEmbeddingsForVault();
         wrap.classList.add('hidden');
@@ -1620,10 +1655,10 @@
         console.error('Meaning Search init error:', err);
         wrap.classList.add('hidden');
         state.meaningModelLoading = false;
-        state.meaningSearchEnabled = false;
-        localStorage.setItem('db_meaning_search', 'false');
-        updateMeaningToggleUI();
-        showToast('Could not load local AI model (check internet for first-time download).', 'error');
+        // Graceful fallback to offline Smart Concept Scorer (never blocks search!)
+        state.meaningFallback = true;
+        showToast(`AI model download blocked (${err.message || 'network'}). Using offline Smart Concept Search.`, 'info');
+        renderResultsList();
         return false;
       }
     }
@@ -2231,18 +2266,46 @@
           const statusCls = rem.isSuperseded
             ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
             : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800';
-          const fieldsHtml = rem.fields
-            .filter((f) => f.key.toLowerCase() !== 'status')
-            .map((f) => `
-              <div class="text-xs leading-relaxed">
-                <span class="font-semibold text-slate-600 dark:text-slate-400">${escapeHtml(f.key.replace(/_/g, ' '))}:</span>
-                <span class="text-slate-900 dark:text-slate-100">${escapeHtml(f.value)}</span>
-              </div>
-            `).join('');
+
+          const isEmptyVal = (v) => !v || /^(-|—|nil|none|n\/a)$/i.test(v.trim());
+          const fmtKey = (k) => k.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+
+          const visibleFields = rem.fields.filter((f) => f.key.toLowerCase() !== 'status' && !isEmptyVal(f.value));
+          const titleField = visibleFields.find((f) => /^(subject|category|title|description|procedure|item_name)$/i.test(f.key)) || visibleFields[0];
+          const shortFields = [];
+          const longFields = [];
+          for (const f of visibleFields) {
+            if (f === titleField) continue;
+            if (f.value.length <= 44 && !/^(conditions|remarks|notes)$/i.test(f.key)) {
+              shortFields.push(f);
+            } else {
+              longFields.push(f);
+            }
+          }
+
+          const titleHtml = titleField
+            ? `<div class="text-sm font-semibold text-slate-900 dark:text-white leading-snug mb-2">${escapeHtml(titleField.value)}</div>`
+            : '';
+          const chipsHtml = shortFields.length
+            ? `<div class="flex flex-wrap gap-1.5 mb-2">${shortFields.map((f) => `
+                <div class="inline-flex items-baseline gap-1 px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 text-[11px]">
+                  <span class="font-semibold text-slate-500 dark:text-slate-400">${escapeHtml(fmtKey(f.key))}:</span>
+                  <span class="font-medium text-slate-800 dark:text-slate-200">${escapeHtml(f.value)}</span>
+                </div>
+              `).join('')}</div>`
+            : '';
+          const longHtml = longFields.length
+            ? `<div class="space-y-1">${longFields.map((f) => `
+                <div class="text-xs text-slate-700 dark:text-slate-300 leading-relaxed line-clamp-3">
+                  <span class="font-semibold text-slate-500 dark:text-slate-400">${escapeHtml(fmtKey(f.key))}:</span>
+                  <span>${escapeHtml(f.value)}</span>
+                </div>
+              `).join('')}</div>`
+            : '';
 
           return `
             <article data-doc-id="${escapeHtml(rem.docId)}" data-rem-id="${escapeHtml(rem.remId)}" class="rem-card bg-white dark:bg-slate-900 border ${borderCls} rounded-2xl p-3.5 shadow-xs transition cursor-pointer ${rem.isSuperseded ? 'opacity-70' : ''}">
-              <div class="flex items-center justify-between gap-2 mb-2">
+              <div class="flex items-center justify-between gap-2 mb-1.5">
                 <div class="flex items-center gap-1.5 min-w-0">
                   <span class="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 shrink-0">
                     ${escapeHtml(rem.folder)}
@@ -2256,8 +2319,8 @@
                   <span class="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md border ${statusCls}">${escapeHtml(rem.status || 'active')}</span>
                 </div>
               </div>
-              <div class="rem-body-text grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1">
-                ${fieldsHtml}
+              <div class="rem-body-text">
+                ${titleHtml}${chipsHtml}${longHtml}
               </div>
             </article>
           `;
@@ -2409,7 +2472,7 @@
       const inDocTokens = (state.inDocQuery || '').toLowerCase().trim().split(/\s+/).filter(Boolean);
       let anyCollapsed = false;
 
-      if (doc.docType === 'fact-table' && Array.isArray(doc.schema) && doc.schema.length > 0) {
+      if (Array.isArray(doc.schema) && doc.schema.length > 0) {
         const factRows = bullets.filter((b) => b.remType === 'fact');
         const filteredRows = factRows.filter((b) => {
           if (state.activeOnly && b.isSuperseded) return false;
